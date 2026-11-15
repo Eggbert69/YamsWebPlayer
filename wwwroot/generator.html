@@ -931,6 +931,12 @@ function highlightCurrent() {
 
 // ── Audio events ───────────────────────────────────────────────────────────────
 audio.addEventListener('ended', () => {
+  // Song vollständig durchgelaufen → Spielzähler + Verlauf in der DB erhöhen.
+  // Nur beim natürlichen Ende, nicht beim manuellen Überspringen (wie im Hauptplayer).
+  const finished = queue[qPos];
+  if (finished?.songId) {
+    fetch(`${BASE}/api/songs/${finished.songId}/played`, { method: 'POST' });
+  }
   if (qPos + 1 < queue.length) { qPos++; play(); }
   else { qPos = -1; playerBar.classList.add('idle'); btnPP.innerHTML = '&#9654;'; }
 });
