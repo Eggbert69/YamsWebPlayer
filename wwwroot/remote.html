@@ -30,6 +30,14 @@
   .title{font-size:22px;font-weight:700;line-height:1.12;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .artist{font-size:16px;color:#cfd5df;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .album{font-size:14px;color:var(--dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cover.tappable{cursor:pointer}
+  .cover.open{outline:2px solid var(--good);outline-offset:2px}
+  #albuminfo{display:none;background:var(--card);border:1px solid var(--line);border-radius:14px;
+             padding:12px 14px;margin:-6px 0 16px}
+  #albuminfo.open{display:block}
+  .ai-grid{display:grid;grid-template-columns:auto 1fr;gap:7px 14px;font-size:14px}
+  .ai-grid > .k{color:var(--dim);white-space:nowrap}
+  .ai-grid > .v{font-weight:700;text-align:right;overflow:hidden;text-overflow:ellipsis}
   .noteline{display:flex;align-items:center;gap:10px;justify-content:center;flex-wrap:wrap;
             background:var(--card);border:1px solid var(--line);border-radius:14px;
             padding:12px;margin-bottom:16px;min-height:52px}
@@ -76,13 +84,15 @@
   <div class="top"><span class="dot" id="dot"></span><span id="status">verbinde…</span></div>
 
   <div class="np">
-    <img class="cover" id="cover" alt="">
+    <img class="cover" id="cover" alt="" onclick="toggleAlbumInfo()">
     <div class="meta">
       <div class="title" id="title">&#8212;</div>
       <div class="artist" id="artist"></div>
       <div class="album" id="album"></div>
     </div>
   </div>
+
+  <div id="albuminfo"></div>
 
   <div class="noteline" id="noteline"><span class="note" id="note"></span></div>
 
@@ -134,6 +144,9 @@ let hofPlaylists = [];
 let currentSongId = null;
 let currentSongFlags = '';
 let currentGenreGroup = '';
+let currentHeadId = null;    // Album-Id des laufenden Songs
+let albumInfoOpen = false;   // Album-Info-Panel aufgeklappt?
+let albumInfoHeadId = null;  // für welches Album die Daten gerade angezeigt werden
 
 async function send(cmd) {
   try { await fetch('/api/remote/command', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cmd }) }); }
@@ -143,6 +156,63 @@ async function send(cmd) {
 
 function noteSpan(n, cls) {
   return n > 0 ? `<span class="note nt${n} ${cls||''}">Note ${n}</span>` : `<span class="${cls||''}">&#8212;</span>`;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function fmtDur(sec) {
+  if (!sec) return '';
+  const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;
+  return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`
+           : `${m}:${String(s).padStart(2,'0')}`;
+}
+
+// Wertung (float 1..5, kleiner = besser) farbig – wie die Noten-Skala
+function ratingSpan(v) {
+  if (!v) return '&#8212;';
+  const n = Math.min(5, Math.max(1, Math.round(v)));
+  return `<span class="nt${n}">${v.toFixed(2)}</span>`;
+}
+
+// Klick aufs Album → Info-Panel auf/zu
+function toggleAlbumInfo() {
+  if (!currentHeadId) return;            // nichts läuft → nichts anzuzeigen
+  albumInfoOpen = !albumInfoOpen;
+  $('cover').classList.toggle('open', albumInfoOpen);
+  $('albuminfo').classList.toggle('open', albumInfoOpen);
+  if (albumInfoOpen) loadAlbumInfo(currentHeadId);
+}
+
+async function loadAlbumInfo(headId) {
+  albumInfoHeadId = headId;
+  $('albuminfo').innerHTML = '<div class="ai-grid"><span class="k">l&auml;dt &hellip;</span><span class="v"></span></div>';
+  try {
+    const d = await (await fetch('/api/albums/' + headId + '/info', { cache:'no-store' })).json();
+    if (albumInfoHeadId !== headId) return;  // Album hat inzwischen gewechselt
+    renderAlbumInfo(d);
+  } catch {
+    $('albuminfo').innerHTML = '<div class="ai-grid"><span class="k">Info nicht verf&uuml;gbar</span><span class="v"></span></div>';
+  }
+}
+
+function renderAlbumInfo(d) {
+  const rows = [];
+  const add = (k, v) => rows.push(`<span class="k">${k}</span><span class="v">${v}</span>`);
+  if (d.year)           add('Jahr', d.year);
+  add('Gesamtwertung', ratingSpan(d.rating));
+  if (d.wert)           add('CD-Note', `<span class="nt${Math.min(5,Math.max(1,d.wert))}">${d.wert}</span>`);
+  if (d.amg)            add('AMG', d.amg.toFixed(2));
+  if (d.cover)          add('Cover', d.cover);
+  if (d.songs)          add('Songnoten-&#216;', d.songs.toFixed(2));
+  if (d.genre)          add('Genre', esc(d.genre));
+  const dur = fmtDur(d.totalSec);
+  add('Titel', `${d.trackCount}${dur ? ' &#183; ' + dur : ''}`);
+  add('Geh&ouml;rt', d.played + '&#215;');
+  if (d.label)          add('Label', esc(d.label));
+  if (d.typ)            add('Typ', esc(d.typ));
+  $('albuminfo').innerHTML = `<div class="ai-grid">${rows.join('')}</div>`;
 }
 
 function selectedHof() {
@@ -214,8 +284,20 @@ function render(st) {
   }
 
   currentSongId     = np ? np.songId : null;
+  currentHeadId     = np ? (np.headId || null) : null;
   currentSongFlags  = st ? (st.songFlags || '') : '';
   currentGenreGroup = st ? (st.songGenreGroup || '') : '';
+
+  // Album-Info-Panel: Album nur anklickbar, wenn ein Album läuft;
+  // bei Albumwechsel neu laden, bei Stop schließen.
+  $('cover').classList.toggle('tappable', !!currentHeadId);
+  if (!currentHeadId) {
+    albumInfoOpen = false;
+    $('cover').classList.remove('open');
+    $('albuminfo').classList.remove('open');
+  } else if (albumInfoOpen && currentHeadId !== albumInfoHeadId) {
+    loadAlbumInfo(currentHeadId);
+  }
 
   const stored = np ? (np.note || 0) : 0;
   const prop   = st ? st.proposal : null;

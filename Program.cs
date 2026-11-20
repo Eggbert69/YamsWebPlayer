@@ -523,6 +523,56 @@ app.MapGet("/api/albums", async (
     return Results.Json(new { total, page, pageSize, albums });
 });
 
+// ── GET /api/albums/{id}/info ──────────────────────────────────────────────────
+// Liefert die Kopfdaten (CDHead) eines einzelnen Albums – für die Info-Anzeige
+// auf der Remote-Seite (Klick aufs Album). Rein lesend.
+app.MapGet("/api/albums/{id:int}/info", async (int id) =>
+{
+    await using var conn = NewConn();
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = @"
+        SELECT RTRIM(a.CDArtistName) AS ArtistName,
+               RTRIM(h.CDHeadTitel)  AS Titel,
+               h.CDHeadJahr,
+               RTRIM(h.CDHeadGenre)  AS Genre,
+               h.CDHeadWertung,
+               h.CDHeadAMG,
+               h.CDHeadWert,
+               h.CDHeadCover,
+               h.CDHeadSongs,
+               h.CDHeadTrackCount,
+               h.CDHeadTotalSec,
+               h.CDHeadPlayed,
+               RTRIM(h.CDLabelName)  AS Label,
+               RTRIM(h.CDHeadTyp)    AS Typ
+        FROM   CDHead h
+        JOIN   CDArtist a ON h.CDArtistId = a.CDArtistId
+        WHERE  h.CDHeadId = @Id";
+    cmd.Parameters.AddWithValue("@Id", id);
+
+    await using var r = await cmd.ExecuteReaderAsync();
+    if (!await r.ReadAsync()) return Results.NotFound();
+
+    return Results.Json(new
+    {
+        artist     = r.IsDBNull(0)  ? ""  : r.GetString(0).Trim(),
+        title      = r.IsDBNull(1)  ? ""  : r.GetString(1).Trim(),
+        year       = r.IsDBNull(2)  ? 0   : Convert.ToInt32(r[2]),
+        genre      = r.IsDBNull(3)  ? ""  : r.GetString(3).Trim(),
+        rating     = r.IsDBNull(4)  ? 0.0 : Convert.ToDouble(r[4]),   // Gesamtwertung
+        amg        = r.IsDBNull(5)  ? 0.0 : Convert.ToDouble(r[5]),   // AMG-Wertung
+        wert       = r.IsDBNull(6)  ? 0   : Convert.ToInt32(r[6]),    // CD-Note
+        cover      = r.IsDBNull(7)  ? 0   : Convert.ToInt32(r[7]),    // Cover-Note
+        songs      = r.IsDBNull(8)  ? 0.0 : Convert.ToDouble(r[8]),   // d1 (gew. Songnoten-Schnitt)
+        trackCount = r.IsDBNull(9)  ? 0   : Convert.ToInt32(r[9]),
+        totalSec   = r.IsDBNull(10) ? 0   : Convert.ToInt32(r[10]),
+        played     = r.IsDBNull(11) ? 0   : Convert.ToInt32(r[11]),
+        label      = r.IsDBNull(12) ? ""  : r.GetString(12).Trim(),
+        typ        = r.IsDBNull(13) ? ""  : r.GetString(13).Trim(),
+    });
+});
+
 // ── GET /api/albums/{id} ───────────────────────────────────────────────────────
 // Liefert ein einzelnes Album mit allen seinen Songs (Tracks).
 // Wird aufgerufen wenn der Benutzer ein Album aufklappt oder abspielt.
