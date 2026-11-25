@@ -3214,12 +3214,26 @@ function rcExec(cmd) {
   else if (cmd === 'playpause')      playerPlayPause();
   else if (cmd === 'pause')          playerPause();
   else if (cmd === 'stop')           playerStop();
+  else if (cmd === 'vol:up')         playerSetVolume(playerVolume() + 5);
+  else if (cmd === 'vol:down')       playerSetVolume(playerVolume() - 5);
+  else if (cmd.startsWith('vol:set:')) { const v = parseInt(cmd.slice(8)); if (!isNaN(v)) playerSetVolume(v); }
   else if (cmd.startsWith('seek:')) { const p = parseFloat(cmd.slice(5)); if (!isNaN(p) && audioEl) audioEl.currentTime = p; }
   else if (cmd.startsWith('playalbumfromsong:')) {
     const parts = cmd.slice(18).split(':');
     const aId = parseInt(parts[0]), sId = parseInt(parts[1]);
     if (!isNaN(aId) && !isNaN(sId)) playerPlayAlbumFrom(aId, sId);
   }
+}
+
+// Lautstärke (0–100) – Slider ist die Quelle der Wahrheit, wie bei manueller Bedienung.
+function playerVolume() { return parseInt($('vol-slider').value) || 0; }
+function playerSetVolume(v) {
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  $('vol-slider').value = v;
+  audioEl.volume   = v / 100;
+  bgAudioEl.volume = v / 100;
+  try { localStorage.setItem('volume', String(v)); } catch {}
+  showToast('\u{1F50A} ' + v + ' %', 1200);
 }
 
 async function playerPlayAlbumFrom(albumId, songId) {
@@ -3248,6 +3262,7 @@ async function rcTick() {
           note: s.note || 0,
           pos: Math.floor(audioEl.currentTime || 0),
           dur: Math.floor(audioEl.duration || 0),
+          vol: playerVolume(),
         }),
       });
     } catch {}

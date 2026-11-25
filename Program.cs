@@ -1717,7 +1717,9 @@ app.MapPost("/api/remote/command", async (CommandDto body) =>
 
     if (cmd is "next" or "prev" or "playpause" or "pause" or "stop"
         || (cmd.StartsWith("seek:") && double.TryParse(cmd.AsSpan(5), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
-        || cmd.StartsWith("playalbumfromsong:"))
+        || cmd.StartsWith("playalbumfromsong:")
+        || cmd is "vol:up" or "vol:down"
+        || (cmd.StartsWith("vol:set:") && int.TryParse(cmd.AsSpan(8), out var vol) && vol >= 0 && vol <= 100))
     {
         remote.Commands.Enqueue(cmd);
         return Results.Ok();
@@ -2049,7 +2051,7 @@ record ReRateDto(int Note);
 record CommandDto(string? Cmd);
 record EvalSongDto(int SongId, int Note);
 record EvalSaveDto(int AlbumId, List<EvalSongDto>? Songs, double Amg, int Cover, int Wert);
-record NowPlayingDto(int SongId, int HeadId, string? Title, string? Artist, string? Album, int Note, double Pos, double Dur);
+record NowPlayingDto(int SongId, int HeadId, string? Title, string? Artist, string? Album, int Note, double Pos, double Dur, int? Vol = null);
 record SetFlagDto(string Flag, bool Remove, int? PlaylistId);
 
 // Hält den letzten gemeldeten Player-Zustand und die noch offenen Transport-Kommandos.

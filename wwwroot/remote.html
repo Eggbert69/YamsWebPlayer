@@ -68,6 +68,20 @@
   .transport{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
   .transport button{height:74px;font-size:27px}
   .transport .stop{border-color:#6b2f2f}
+  .vol-head{display:flex;justify-content:space-between;align-items:baseline}
+  .vol-val{font-size:15px;font-weight:800;color:var(--fg);font-variant-numeric:tabular-nums}
+  .vol{display:flex;align-items:center;gap:12px}
+  .vol button{width:58px;height:58px;font-size:26px;flex:0 0 auto}
+  .vol input[type=range]{flex:1;min-width:0;height:44px;margin:0;background:transparent;
+    -webkit-appearance:none;appearance:none;touch-action:none}
+  .vol input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:999px;
+    background:linear-gradient(to right,var(--good) 0 var(--p,50%),#2a3040 var(--p,50%) 100%)}
+  .vol input[type=range]::-moz-range-track{height:8px;border-radius:999px;background:#2a3040}
+  .vol input[type=range]::-moz-range-progress{height:8px;border-radius:999px;background:var(--good)}
+  .vol input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;margin-top:-10px;
+    border-radius:50%;background:#fff;border:none;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+  .vol input[type=range]::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:#fff;border:none}
+  .vol.disabled{opacity:.45}
   .section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
   .section-head .label{margin-bottom:0}
   .tog{position:relative;display:inline-block;width:38px;height:22px;cursor:pointer;flex-shrink:0}
@@ -135,6 +149,15 @@
     <button onpointerdown="send('next')">&#9197;</button>
     <button class="stop" onpointerdown="send('pause')">&#9209;</button>
   </div>
+
+  <div class="section" style="margin-top:14px">
+    <div class="label vol-head"><span>Lautst&auml;rke</span><span class="vol-val" id="vol-val">&#8212;</span></div>
+    <div class="vol" id="vol">
+      <button onpointerdown="volStep(-5)" aria-label="leiser">&#8722;</button>
+      <input type="range" id="vol-slider" min="0" max="100" step="1" value="50" aria-label="Lautst&auml;rke">
+      <button onpointerdown="volStep(5)" aria-label="lauter">+</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -153,6 +176,31 @@ async function send(cmd) {
   catch {}
   setTimeout(poll, 150);
 }
+
+// ── Lautstärke ──────────────────────────────────────────────────────────────
+// Der Player meldet seine Lautstärke (nowPlaying.vol). Solange hier gerade
+// geschoben/getippt wird, gewinnt der lokale Wert – sonst springt der Regler
+// zurück, bevor der Player das Kommando abgeholt hat (~1 s Poll).
+let volLocalUntil = 0;
+let volSendTimer  = null;
+
+function volShow(v) {
+  $('vol-slider').value = v;
+  $('vol-slider').style.setProperty('--p', v + '%');
+  $('vol-val').textContent = v + ' %';
+}
+
+function volSet(v) {
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  volShow(v);
+  volLocalUntil = Date.now() + 2500;
+  clearTimeout(volSendTimer);   // beim Schieben nur alle 120 ms senden
+  volSendTimer = setTimeout(() => send('vol:set:' + v), 120);
+}
+
+function volStep(d) { volSet(parseInt($('vol-slider').value) + d); }
+
+$('vol-slider').addEventListener('input', e => volSet(parseInt(e.target.value)));
 
 function noteSpan(n, cls) {
   return n > 0 ? `<span class="note nt${n} ${cls||''}">Note ${n}</span>` : `<span class="${cls||''}">&#8212;</span>`;
@@ -306,6 +354,11 @@ function render(st) {
   } else {
     $('noteline').innerHTML = noteSpan(stored);
   }
+
+  const vol = np && np.vol != null ? np.vol : null;
+  $('vol').classList.toggle('disabled', !on);
+  if (vol != null && Date.now() > volLocalUntil) volShow(vol);
+  else if (vol == null && Date.now() > volLocalUntil) $('vol-val').textContent = '—';
 
   $('bgpl-pill').style.display = (st && st.bgpl) ? '' : 'none';
   hofSelChange();
