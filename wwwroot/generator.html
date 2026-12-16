@@ -245,7 +245,11 @@ header h1 .web{color:var(--play)}
 #vol-bar{width:70px;accent-color:var(--accent);cursor:pointer}
 #btn-fs{font-size:18px;color:var(--muted);flex-shrink:0;padding:4px}
 #btn-fs:hover{color:var(--text)}
-#player-bar.idle #track-info,#player-bar.idle .player-btns,#player-bar.idle #progress-wrap,#player-bar.idle #vol-wrap,#player-bar.idle #btn-fs{opacity:.35;pointer-events:none}
+#xfade-wrap{display:flex;align-items:center;gap:5px;flex-shrink:0}
+#xfade-icon{font-size:15px;color:var(--muted)}
+#xfade-sel{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;
+           font-family:inherit;font-size:12px;padding:3px 6px;cursor:pointer}
+#player-bar.idle #track-info,#player-bar.idle .player-btns,#player-bar.idle #progress-wrap,#player-bar.idle #vol-wrap,#player-bar.idle #xfade-wrap,#player-bar.idle #btn-fs{opacity:.35;pointer-events:none}
 #player-bar.idle #track-title{color:var(--muted)}
 
 /* ── Screensaver – identisches Design wie index.html ── */
@@ -420,6 +424,19 @@ header h1 .web{color:var(--play)}
     <span id="vol-icon">&#128266;</span>
     <input type="range" id="vol-bar" min="0" max="1" value="0.8" step="0.02">
   </div>
+  <div id="xfade-wrap" title="&#220;berblenden zwischen Titeln">
+    <span id="xfade-icon">&#8651;</span>
+    <select id="xfade-sel" title="&#220;berblend-Dauer">
+      <option value="0">Aus</option>
+      <option value="2">2s</option>
+      <option value="3">3s</option>
+      <option value="4">4s</option>
+      <option value="6">6s</option>
+      <option value="8">8s</option>
+      <option value="10">10s</option>
+      <option value="12">12s</option>
+    </select>
+  </div>
   <button id="btn-fs" title="Vollbild / Screensaver">&#9711;</button>
 </div>
 
@@ -485,7 +502,17 @@ let G_GROUPS       = [];
 let genreGenres    = [];
 
 // ── DOM refs ───────────────────────────────────────────────────────────────────
-const audio       = document.getElementById('audio');
+// Zwei Audio-Decks fürs Überblenden (Ping-Pong). Deck A ist das vorhandene
+// <audio>-Element, Deck B ein zweites, nur beim Crossfade genutztes. `audio`
+// zeigt immer aufs aktive Deck – alle bestehenden audio.*-Zugriffe folgen so
+// automatisch. Bei "Aus" wird Deck B nie benutzt (Verhalten exakt wie bisher).
+const audioA      = document.getElementById('audio');
+const audioB      = new Audio(); audioB.preload = 'none';
+let   audio       = audioA;   // aktives Deck (wird beim Überblenden getauscht)
+let   xfadeSec    = 0;        // Überblend-Dauer in Sekunden (0 = aus)
+let   fadeRAF     = 0;        // laufende Lautstärke-Rampe (requestAnimationFrame-Handle)
+let   crossfading = false;    // gerade am Überblenden?
+let   preloadFor  = -1;       // Queue-Index, der aufs andere Deck vorgeladen ist (-1 = keiner)
 const fArtist     = document.getElementById('f-artist');
 const artistDD    = document.getElementById('artist-dropdown');
 const artistClr   = document.getElementById('artist-clear');
@@ -879,9 +906,11 @@ function startPlay(shuffle) {
 }
 
 function play() {
+  cancelCrossfade();                 // evtl. laufende Überblendung beenden (anderes Deck stoppen)
   if (qPos < 0 || qPos >= queue.length) return;
   const s = queue[qPos];
   audio.src = `${BASE}/api/stream/${s.songId}`;
+  audio.volume = userVol();          // volle (Benutzer-)Lautstärke – eine Blende kann sie gesenkt haben
   audio.load();
   audio.play().catch(() => {});
   updateNowPlaying();
@@ -890,7 +919,7 @@ function play() {
 
 function playerNext()      { if (qPos + 1 < queue.length) { qPos++; play(); } }
 function playerPrev()      { if (audio.currentTime > 3) { audio.currentTime = 0; return; } if (qPos > 0) { qPos--; play(); } }
-function playerPlayPause() { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+function playerPlayPause() { if (crossfading) cancelCrossfade(); if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
 
 function updateNowPlaying() {
   if (qPos < 0 || qPos >= queue.length) return;
@@ -929,34 +958,157 @@ function highlightCurrent() {
   if (albBlock) albBlock.querySelector('.album-hdr')?.classList.add('playing');
 }
 
-// ── Audio events ───────────────────────────────────────────────────────────────
-audio.addEventListener('ended', () => {
-  // Song vollständig durchgelaufen → Spielzähler + Verlauf in der DB erhöhen.
-  // Nur beim natürlichen Ende, nicht beim manuellen Überspringen (wie im Hauptplayer).
-  const finished = queue[qPos];
-  if (finished?.songId) {
-    fetch(`${BASE}/api/songs/${finished.songId}/played`, { method: 'POST' });
+// ── Audio events + Überblenden ───────────────────────────────────────────────────
+// Aktuelle (Benutzer-)Lautstärke 0..1
+function userVol() { const v = parseFloat(volBar.value); return isNaN(v) ? 0 : Math.max(0, Math.min(1, v)); }
+
+// Song, der auf dem aktiven Deck läuft, zählen (Spielzähler + Verlauf).
+function countPlayed(song) {
+  if (song?.songId) fetch(`${BASE}/api/songs/${song.songId}/played`, { method: 'POST' });
+}
+
+// Das jeweils inaktive Deck.
+function otherDeck() { return (audio === audioA) ? audioB : audioA; }
+
+// Lädt den nächsten Titel ein paar Sekunden vor der Blende aufs andere Deck vor,
+// damit der Einblendbeginn nicht stockt (Buffer schon gefüllt).
+function preloadNext() {
+  if (xfadeSec <= 0 || crossfading) return;
+  const nextPos = qPos + 1;
+  if (nextPos >= queue.length) return;
+  const d = audio.duration, c = audio.currentTime;
+  if (!d || isNaN(d)) return;
+  if (d <= xfadeSec + 1) return;                     // zu kurzer Titel → kein Crossfade
+  if (c < d - (xfadeSec + 5)) return;                // erst ~5 s vor der Blende vorladen
+  if (preloadFor === nextPos) return;                // schon vorgeladen
+  const deck = otherDeck();
+  deck.src = `${BASE}/api/stream/${queue[nextPos].songId}`;
+  deck.preload = 'auto';
+  deck.volume = 0;
+  try { deck.load(); } catch {}
+  preloadFor = nextPos;
+}
+
+// Prüft bei jedem timeupdate des aktiven Decks, ob eine Überblendung starten soll.
+function maybeCrossfade() {
+  if (xfadeSec <= 0 || crossfading) return;        // Aus oder schon am Blenden
+  if (qPos + 1 >= queue.length) return;            // kein nächster Titel
+  const d = audio.duration, c = audio.currentTime;
+  if (!d || isNaN(d)) return;
+  if (d <= xfadeSec + 1) return;                   // zu kurzer Titel → kein Crossfade
+  if (c < d - xfadeSec) return;                    // noch nicht nah genug am Ende
+  startCrossfade();
+}
+
+function cancelFade() { if (fadeRAF) { cancelAnimationFrame(fadeRAF); fadeRAF = 0; } }
+
+// Startet die Überblendung: nächsten Titel aufs andere Deck, Gleichleistungs-Rampe.
+function startCrossfade() {
+  crossfading = true;
+  const oldDeck = audio;
+  const newDeck = otherDeck();
+
+  countPlayed(queue[qPos]);                         // ausgehender Titel gilt als gehört
+  qPos++;                                           // auf nächsten Titel vorrücken
+  const s = queue[qPos];
+  const want = `${BASE}/api/stream/${s.songId}`;
+  // Nur neu laden, wenn nicht schon vorgeladen (sonst würde der Buffer verworfen).
+  if (preloadFor !== qPos || !newDeck.src.includes('/api/stream/' + s.songId)) {
+    newDeck.src = want; newDeck.preload = 'auto'; try { newDeck.load(); } catch {}
   }
-  if (qPos + 1 < queue.length) { qPos++; play(); }
-  else { qPos = -1; playerBar.classList.add('idle'); btnPP.innerHTML = '&#9654;'; }
-});
+  preloadFor = -1;
+  newDeck.volume = 0;
+  try { newDeck.currentTime = 0; } catch {}
+  newDeck.play().catch(() => {});
+  audio = newDeck;                                  // aktives Deck wechseln → UI/Remote folgen
+  updateNowPlaying();
+  highlightCurrent();
+  if (SS.open) { ssSync(); ssProgress(); }
 
-audio.addEventListener('play',  () => btnPP.innerHTML = '&#9646;&#9646;');
-audio.addEventListener('pause', () => btnPP.innerHTML = '&#9654;');
+  // Gleichleistungs-Überblendung (equal power): cos/sin halten die Gesamt-Lautheit
+  // konstant – kein Lautstärke-Loch in der Mitte. Zeitbasiert per rAF (~60 fps).
+  const durMs = Math.max(200, xfadeSec * 1000), t0 = performance.now();
+  cancelFade();
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / durMs);
+    const target = userVol();
+    oldDeck.volume = Math.max(0, Math.min(1, target * Math.cos(t * Math.PI / 2)));
+    newDeck.volume = Math.max(0, Math.min(1, target * Math.sin(t * Math.PI / 2)));
+    if (t < 1) {
+      fadeRAF = requestAnimationFrame(step);
+    } else {
+      fadeRAF = 0;
+      try { oldDeck.pause(); oldDeck.removeAttribute('src'); oldDeck.load(); } catch {}
+      newDeck.volume = userVol();
+      crossfading = false;
+    }
+  };
+  fadeRAF = requestAnimationFrame(step);
+}
 
-audio.addEventListener('timeupdate', () => {
-  if (seekDragging || !audio.duration) return;
-  const pct = (audio.currentTime / audio.duration) * 100;
-  progBar.value = pct;
-  progCur.textContent = fmtF(audio.currentTime);
-  progTot.textContent = fmtF(audio.duration);
-  ssProgress();
-});
+// Bricht eine laufende Überblendung ab und stoppt das jeweils andere Deck.
+function cancelCrossfade() {
+  cancelFade();
+  crossfading = false;
+  const other = otherDeck();
+  try { other.pause(); other.removeAttribute('src'); other.load(); } catch {}
+  preloadFor = -1;
+  audio.volume = userVol();
+}
 
-audio.addEventListener('loadedmetadata', () => {
-  progTot.textContent = fmtF(audio.duration);
-  progBar.value = 0;
-});
+// Listener auf BEIDE Decks – aber nur das aktive (el === audio) steuert UI/Queue.
+function bindDeck(el) {
+  el.addEventListener('ended', () => {
+    if (el !== audio) return;                       // ausgeblendetes Deck ignorieren
+    countPlayed(queue[qPos]);                        // nur beim natürlichen Ende
+    if (qPos + 1 < queue.length) { qPos++; play(); }
+    else { qPos = -1; playerBar.classList.add('idle'); btnPP.innerHTML = '&#9654;'; clearInterval(rcInterval); }
+  });
+  el.addEventListener('play', () => {
+    if (el !== audio) return;
+    btnPP.innerHTML = '&#9646;&#9646;';
+    clearInterval(rcInterval); rcTick(); rcInterval = setInterval(rcTick, 900);
+  });
+  el.addEventListener('pause', () => {
+    if (el !== audio) return;
+    btnPP.innerHTML = '&#9654;';
+    clearInterval(rcInterval);
+  });
+  el.addEventListener('timeupdate', () => {
+    if (el !== audio) return;
+    if (!seekDragging && audio.duration) {
+      const pct = (audio.currentTime / audio.duration) * 100;
+      progBar.value = pct;
+      progCur.textContent = fmtF(audio.currentTime);
+      progTot.textContent = fmtF(audio.duration);
+      ssProgress();
+    }
+    preloadNext();
+    maybeCrossfade();
+  });
+  el.addEventListener('loadedmetadata', () => {
+    if (el !== audio) return;
+    progTot.textContent = fmtF(audio.duration);
+    progBar.value = 0;
+  });
+}
+bindDeck(audioA);
+bindDeck(audioB);
+
+// Überblend-Dauer aus localStorage (Default 0 = aus)
+{
+  let xs = 0;
+  try { const s = parseInt(localStorage.getItem('xfade')); if (!isNaN(s) && s >= 0 && s <= 12) xs = s; } catch {}
+  xfadeSec = xs;
+  const sel = document.getElementById('xfade-sel');
+  if (sel) {
+    sel.value = String(xs);
+    sel.addEventListener('change', e => {
+      xfadeSec = parseInt(e.target.value) || 0;
+      try { localStorage.setItem('xfade', String(xfadeSec)); } catch {}
+    });
+  }
+}
 
 // ── Player controls ────────────────────────────────────────────────────────────
 btnPrev.addEventListener('click', playerPrev);
@@ -1136,8 +1288,8 @@ async function rcTick() {
       if      (cmd === 'next')      playerNext();
       else if (cmd === 'prev')      playerPrev();
       else if (cmd === 'playpause') playerPlayPause();
-      else if (cmd === 'pause')     audio.pause();
-      else if (cmd === 'stop')      { audio.pause(); audio.src = ''; qPos = -1; playerBar.classList.add('idle'); btnPP.innerHTML = '&#9654;'; }
+      else if (cmd === 'pause')     { if (crossfading) cancelCrossfade(); audio.pause(); }
+      else if (cmd === 'stop')      { cancelCrossfade(); audio.pause(); audio.removeAttribute('src'); qPos = -1; playerBar.classList.add('idle'); btnPP.innerHTML = '&#9654;'; }
     });
 
     // Note-Vorschlag anzeigen
@@ -1160,13 +1312,7 @@ async function rcTick() {
   } catch {}
 }
 
-audio.addEventListener('play', () => {
-  clearInterval(rcInterval);
-  rcTick();
-  rcInterval = setInterval(rcTick, 900);
-});
-audio.addEventListener('pause', () => clearInterval(rcInterval));
-audio.addEventListener('ended', () => clearInterval(rcInterval));
+// (Start/Stopp des Remote-Polls passiert in bindDeck, für beide Decks.)
 
 // ── Genre-Picker ───────────────────────────────────────────────────────────────
 function buildGenrePicker() {
